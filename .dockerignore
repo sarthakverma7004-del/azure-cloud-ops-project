@@ -1,0 +1,9 @@
+# Allowlist: ignore everything, then include only what the image needs.
+# New files (secrets, keys, patches, data) are excluded by default.
+*
+!app/
+!requirements.txt
+
+# Never ship bytecode caches even if they exist inside app/
+**/__pycache__
+**/*.pyc

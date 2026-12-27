@@ -4,7 +4,7 @@ A system-health API built with FastAPI, intended to be containerized, deployed t
 an Azure Linux VM with Terraform, and operated with CI/CD, Prometheus/Grafana
 monitoring, alerting and controlled automated recovery.
 
-> **Status:** Phase 1 (application stabilization) complete. Docker, Azure,
+> **Status:** Phases 1–2 complete (stable, tested API; Docker image). Azure,
 > CI/CD and monitoring are not yet implemented; see [Roadmap](#roadmap).
 
 ## API
@@ -66,6 +66,38 @@ ruff check .           # lint
 ruff format --check .  # formatting
 ```
 
+## Docker
+
+Build and run:
+
+```bash
+docker build -t acop-api:local .
+docker run -d --name acop-api -p 127.0.0.1:8000:8000 acop-api:local
+curl http://127.0.0.1:8000/health
+docker inspect acop-api --format '{{.State.Health.Status}}'   # "healthy" after ~10 s
+```
+
+Stop and remove: `docker stop acop-api && docker rm acop-api`.
+
+Image design:
+
+| Choice | Reason |
+|---|---|
+| `python:3.14-slim` base (overridable via `--build-arg PYTHON_IMAGE=...`) | Official, maintained, small; can be pinned to a digest |
+| Dependencies installed before app code is copied | Code-only rebuilds reuse the cached dependency layer (~0.4 s) |
+| Runs as `appuser` (UID 10001), code owned by root | A compromised process cannot modify the app or act as root |
+| Allowlist `.dockerignore` (only `app/` and `requirements.txt`) | `.env`, keys, tests, `venv/` and `.git` can never enter the image |
+| `HEALTHCHECK` on `/health` (30 s interval, 3 s timeout, 3 retries) | Docker marks a hung app `unhealthy` |
+| Exec-form `CMD`, uvicorn as PID 1 | Receives `SIGTERM` directly; clean shutdown on `docker stop` |
+
+Verified behaviour (container tests):
+
+- Endpoints reachable from the host; startup to first healthy response ~0.9 s
+- Idle memory ~33 MiB; dependency layer 18.4 MB on top of the base image
+- `docker stop` completes in ~0.4 s with exit code 0
+- A frozen process is marked `unhealthy` after 3 failed probes and returns to
+  `healthy` once it resumes
+
 ## Project layout
 
 ```
@@ -75,6 +107,8 @@ app/
 tests/
   test_api.py     endpoint behaviour, failure handling, latency regression
   test_system.py  CPU sampler unit tests (fake clock, no sleeping)
+Dockerfile            container image definition
+.dockerignore         allowlist of files sent to the Docker build
 requirements.txt      runtime dependencies (pinned)
 requirements-dev.txt  test and lint tools (never shipped in the image)
 pyproject.toml        pytest and ruff configuration
@@ -82,16 +116,18 @@ pyproject.toml        pytest and ruff configuration
 
 ## Known limitations
 
-- **Inside a container**, psutil reports the host's memory and boot time, not
-  the container's cgroup limits, and `hostname` is the container ID. This will
-  be documented and addressed in Phase 2/6.
+- **Inside a container**, `/system-info` describes the host, not the
+  container. Measured with a 256 MB limit: psutil reported 8.0% memory (of the
+  host's 7.8 GB) while the container actually used 12.8% of its limit.
+  `uptime_seconds` is host uptime and `hostname` is the container ID.
+  Container-level metrics will come from a dedicated exporter in Phase 6.
 - `/health` is a liveness check only. It does not verify that metrics
   collection works.
 
 ## Roadmap
 
 1. ✅ Audit and stabilize the application
-2. ⬜ Containerize with Docker
+2. ✅ Containerize with Docker
 3. ⬜ Provision Azure infrastructure with Terraform
 4. ⬜ Deploy to an Azure Linux VM
 5. ⬜ CI/CD with GitHub Actions
