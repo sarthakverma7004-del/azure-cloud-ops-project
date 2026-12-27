@@ -1,0 +1,271 @@
+# promtool test rules ops/monitoring/prometheus/tests/alerts.test.yml
+# Each case proves an alert fires when it should AND stays quiet for the
+# noise it is designed to ignore.
+
+rule_files:
+  - ../alerts.yml
+
+evaluation_interval: 1m
+
+tests:
+  # --- ApiDown ---------------------------------------------------------------
+  - name: ApiDown fires after 1 minute of failed scrapes
+    interval: 1m
+    input_series:
+      - series: 'up{job="api", instance="acop-api:8000"}'
+        values: "1 0 0 0"
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: ApiDown
+        exp_alerts: [] # pending, not yet firing
+      - eval_time: 2m
+        alertname: ApiDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: api, instance: "acop-api:8000" }
+            exp_annotations:
+              summary: API is not responding to Prometheus scrapes
+              description: "acop-api:8000 has failed every scrape for at least 1 minute."
+              runbook: docs/runbooks.md#apidown
+
+  - name: ApiDown ignores a single failed scrape
+    interval: 1m
+    input_series:
+      - series: 'up{job="api", instance="acop-api:8000"}'
+        values: "1 0 1 1"
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ApiDown
+        exp_alerts: []
+
+  # --- ApiHighErrorRate ------------------------------------------------------
+  - name: ApiHighErrorRate fires when 5xx exceed 5% of real traffic
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="api", route="/", status="200", method="GET"}'
+        values: "0+60x20" # 1 req/s
+      - series: 'http_requests_total{job="api", route="/system-info", status="503", method="GET"}'
+        values: "0+6x20" # 0.1 req/s -> ~9% errors
+      - series: 'http_requests_total{job="api", route="/metrics", status="200", method="GET"}'
+        values: "0+240x20" # scrapes must not dilute the ratio
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ApiHighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: More than 5% of API requests are failing
+              description: "9.091% of requests returned 5xx over the last 5 minutes."
+              runbook: docs/runbooks.md#apihigherrorrate
+
+  - name: ApiHighErrorRate ignores errors at very low traffic
+    interval: 1m
+    input_series:
+      - series: 'http_requests_total{job="api", route="/", status="200", method="GET"}'
+        values: "0+2x20"
+      - series: 'http_requests_total{job="api", route="/system-info", status="503", method="GET"}'
+        values: "0+2x20" # 50% errors, but only 0.07 req/s in total
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ApiHighErrorRate
+        exp_alerts: []
+
+  # --- ApiHighLatency --------------------------------------------------------
+  - name: ApiHighLatency fires when p95 stays above 500 ms
+    interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{job="api", route="/", method="GET", le="0.5"}'
+        values: "0+1x30"
+      - series: 'http_request_duration_seconds_bucket{job="api", route="/", method="GET", le="1"}'
+        values: "0+10x30"
+      - series: 'http_request_duration_seconds_bucket{job="api", route="/", method="GET", le="+Inf"}'
+        values: "0+10x30"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ApiHighLatency
+        exp_alerts: [] # still inside the 10 minute window
+      - eval_time: 20m
+        alertname: ApiHighLatency
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: API p95 latency above 500 ms
+              description: "p95 latency is 972.2ms."
+              runbook: docs/runbooks.md#apihighlatency
+
+  # --- Host ------------------------------------------------------------------
+  - name: HostHighCpu needs 15 minutes of sustained load
+    interval: 1m
+    input_series:
+      - series: 'node_cpu_seconds_total{job="node", cpu="0", mode="idle"}'
+        values: "0+3x30" # idle 5% of the time -> 95% busy
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HostHighCpu
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: HostHighCpu
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations:
+              summary: Host CPU above 90% for 15 minutes
+              description: "CPU usage is 95%."
+              runbook: docs/runbooks.md#hosthighcpu
+
+  - name: HostHighMemory
+    interval: 1m
+    input_series:
+      - series: 'node_memory_MemAvailable_bytes{job="node", instance="node-exporter:9100"}'
+        values: "200x20"
+      - series: 'node_memory_MemTotal_bytes{job="node", instance="node-exporter:9100"}'
+        values: "4000x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HostHighMemory
+        exp_alerts:
+          - exp_labels: { severity: warning, job: node, instance: "node-exporter:9100" }
+            exp_annotations:
+              summary: Host memory above 90% for 10 minutes
+              description: "Memory usage is 95%."
+              runbook: docs/runbooks.md#hosthighmemory
+
+  - name: Disk at 10% free is low but not critical
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node", mountpoint="/", fstype="ext4", device="/dev/root"}'
+        values: "10x20"
+      - series: 'node_filesystem_size_bytes{job="node", mountpoint="/", fstype="ext4", device="/dev/root"}'
+        values: "100x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HostDiskSpaceLow
+        exp_alerts:
+          - exp_labels: { severity: warning, job: node, mountpoint: /, fstype: ext4, device: /dev/root }
+            exp_annotations:
+              summary: Root filesystem has less than 15% free
+              description: "10.0% free on /."
+              runbook: docs/runbooks.md#hostdiskspacelow
+      - eval_time: 15m
+        alertname: HostDiskSpaceCritical
+        exp_alerts: []
+
+  - name: Disk at 3% free is critical
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node", mountpoint="/", fstype="ext4", device="/dev/root"}'
+        values: "3x20"
+      - series: 'node_filesystem_size_bytes{job="node", mountpoint="/", fstype="ext4", device="/dev/root"}'
+        values: "100x20"
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HostDiskSpaceCritical
+        exp_alerts:
+          - exp_labels: { severity: critical, job: node, mountpoint: /, fstype: ext4, device: /dev/root }
+            exp_annotations:
+              summary: Root filesystem has less than 5% free
+              description: "3.0% free on /. Docker and the API will start failing."
+              runbook: docs/runbooks.md#hostdiskspacelow
+
+  - name: Container overlay filesystems never trigger disk alerts
+    interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node", mountpoint="/", fstype="overlay", device="overlay"}'
+        values: "1x20"
+      - series: 'node_filesystem_size_bytes{job="node", mountpoint="/", fstype="overlay", device="overlay"}'
+        values: "100x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: HostDiskSpaceCritical
+        exp_alerts: []
+
+  # --- Containers ------------------------------------------------------------
+  - name: ApiContainerMissing when cAdvisor stops reporting it
+    interval: 1m
+    input_series:
+      - series: 'container_last_seen{job="cadvisor", name="acop-api"}'
+        values: "1 2 3 _ _ _ _ _ _ _ _ _" # container removed after 2 minutes
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ApiContainerMissing
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: ApiContainerMissing
+        exp_alerts:
+          - exp_labels: { severity: critical, job: cadvisor, name: acop-api }
+            exp_annotations:
+              summary: The acop-api container does not exist
+              description: cAdvisor reports no container named acop-api.
+              runbook: docs/runbooks.md#apicontainermissing
+
+  - name: ApiContainerMemoryHigh
+    interval: 1m
+    input_series:
+      - series: 'container_memory_working_set_bytes{job="cadvisor", name="acop-api"}'
+        values: "250x20"
+      - series: 'container_spec_memory_limit_bytes{job="cadvisor", name="acop-api"}'
+        values: "256x20"
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ApiContainerMemoryHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, job: cadvisor, name: acop-api }
+            exp_annotations:
+              summary: acop-api is using more than 90% of its memory limit
+              description: "97.66% of the 256 MiB limit. The kernel will OOM-kill it at 100%."
+              runbook: docs/runbooks.md#apicontainermemoryhigh
+
+  # --- Operations ------------------------------------------------------------
+  - name: DeploymentFailed fires immediately
+    interval: 1m
+    input_series:
+      - series: 'acop_deploy_last_success{job="node", instance="node-exporter:9100"}'
+        values: "1 0 0"
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: DeploymentFailed
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: DeploymentFailed
+        exp_alerts:
+          - exp_labels: { severity: critical, job: node, instance: "node-exporter:9100" }
+            exp_annotations:
+              summary: The last deployment failed
+              description: The last deploy did not go live. If it was rolled back, the previous version is still serving.
+              runbook: docs/runbooks.md#deploymentfailed
+
+  - name: Watchdog alerts
+    interval: 1m
+    input_series:
+      - series: 'acop_watchdog_restarts_total{job="node", instance="node-exporter:9100"}'
+        values: "0 0 1 1 1 1 1 1 1 1"
+      - series: 'acop_watchdog_gave_up{job="node", instance="node-exporter:9100"}'
+        values: "0 0 0 1 1 1 1 1 1 1"
+      - series: 'acop_watchdog_last_run_timestamp_seconds{job="node", instance="node-exporter:9100"}'
+        values: "0x10" # stuck at t=0: the watchdog stopped running
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: WatchdogRestartedApi
+        exp_alerts:
+          - exp_labels: { severity: warning, job: node, instance: "node-exporter:9100" }
+            exp_annotations:
+              summary: The watchdog restarted the API in the last hour
+              description: Automatic recovery ran. Find out why the API stopped answering.
+              runbook: docs/runbooks.md#watchdogrestartedapi
+      - eval_time: 3m
+        alertname: WatchdogGaveUp
+        exp_alerts:
+          - exp_labels: { severity: critical, job: node, instance: "node-exporter:9100" }
+            exp_annotations:
+              summary: The watchdog has stopped restarting the API
+              description: The restart budget is used up, or the problem is on the host. A person must step in.
+              runbook: docs/runbooks.md#watchdoggaveup
+      - eval_time: 4m
+        alertname: WatchdogNotRunning
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: WatchdogNotRunning
+        exp_alerts:
+          - exp_labels: { severity: warning, job: node, instance: "node-exporter:9100" }
+            exp_annotations:
+              summary: The recovery watchdog has not run for 5 minutes
+              description: Automatic recovery is not active.
+              runbook: docs/runbooks.md#watchdognotrunning

@@ -1,0 +1,119 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["docs/**", "**/*.md"]
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: Deploy an existing image tag instead of building (use for rollback). Leave empty to build this commit.
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# Never two deployments at once; a queued one waits instead of cancelling.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Deploy to Azure VM
+    needs: ci
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    # Protect this environment with required reviewers (repo Settings >
+    # Environments). Azure trusts only jobs that run in it.
+    environment: production
+    permissions:
+      contents: read
+      id-token: write # for OIDC login to Azure; no stored Azure secret
+    env:
+      ACR_NAME: ${{ vars.ACR_NAME }}
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      VM_NAME: ${{ vars.AZURE_VM_NAME }}
+      REQUESTED_TAG: ${{ inputs.image_tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check configuration
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          missing=0
+          for v in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID ACR_NAME RESOURCE_GROUP VM_NAME; do
+            if [ -z "${!v}" ]; then echo "::error::GitHub variable for $v is not set (see docs/deployment.md)"; missing=1; fi
+          done
+          exit "$missing"
+
+      - name: Choose image
+        id: image
+        run: |
+          tag=${REQUESTED_TAG:-${GITHUB_SHA::12}}
+          if [[ ! "$tag" =~ ^[A-Za-z0-9._-]{1,128}$ ]]; then echo "::error::invalid tag '$tag'"; exit 1; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "ref=$ACR_NAME.azurecr.io/acop-api:$tag" >> "$GITHUB_OUTPUT"
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push image
+        if: inputs.image_tag == ''
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          az acr login --name "$ACR_NAME"
+          docker build \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      - name: Confirm the requested image exists
+        if: inputs.image_tag != ''
+        env:
+          TAG: ${{ steps.image.outputs.tag }}
+        run: az acr repository show --name "$ACR_NAME" --image "acop-api:$TAG" --output none
+
+      - name: Deploy on the VM (run-command, no SSH from CI)
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          scripts/build_remote_deploy.sh "$IMAGE" remote-deploy.sh
+          az vm run-command invoke \
+            --resource-group "$RESOURCE_GROUP" --name "$VM_NAME" \
+            --command-id RunShellScript --scripts @remote-deploy.sh \
+            --query 'value[0].message' --output tsv | tee deploy-output.txt
+
+      - name: Check deployment result
+        run: |
+          result=$(grep -o '^ACOP_DEPLOY_RESULT=[a-z_]*' deploy-output.txt | tail -1 | cut -d= -f2)
+          echo "result=${result:-unknown}"
+          case "$result" in
+            success) echo "Deployed and passed the on-VM health check." ;;
+            rolled_back) echo "::error::New version was unhealthy and was rolled back; the previous version is still serving."; exit 1 ;;
+            *) echo "::error::Deployment failed (result: ${result:-no result line}). See the output above."; exit 1 ;;
+          esac
+
+      - name: Summary
+        if: always()
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          {
+            echo "### Deployment"
+            echo "- Image: \`$IMAGE\`"
+            echo "- Result: \`$(grep -o '^ACOP_DEPLOY_RESULT=[a-z_]*' deploy-output.txt 2>/dev/null | tail -1 | cut -d= -f2 || echo not-run)\`"
+            echo "- Roll back: run this workflow with **image_tag** set to an earlier tag."
+          } >> "$GITHUB_STEP_SUMMARY"
