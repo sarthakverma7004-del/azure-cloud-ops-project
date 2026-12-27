@@ -13,7 +13,10 @@ WORKDIR /app
 # Dependencies before source code: this layer stays cached until
 # requirements.txt changes, so code-only rebuilds take seconds.
 COPY requirements.txt .
-RUN pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
+# pip is removed afterwards: the running app never needs it, and the copy of
+# setuptools it bundles is flagged by the vulnerability scan (CVE-2025-47273).
+RUN pip install --no-cache-dir --disable-pip-version-check -r requirements.txt \
+ && pip uninstall --yes --quiet pip
 
 # Unprivileged user with a fixed UID/GID for predictable file ownership.
 RUN groupadd --system --gid 10001 appuser \

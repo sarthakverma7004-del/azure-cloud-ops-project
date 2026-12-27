@@ -49,6 +49,7 @@ check "GET /metrics without token returns 401" test "$(status "$BASE/metrics")" 
 check "GET /metrics with token returns 200" test "$(status -H "Authorization: Bearer $TOKEN" "$BASE/metrics")" = 200
 check "app_info reports the version" bash -c "curl -sf -H 'Authorization: Bearer $TOKEN' $BASE/metrics | grep -q 'app_info{version=\"smoke\"} 1.0'"
 check "no tests, .env or .git in the image" bash -c "! docker exec $NAME sh -c 'ls -A /app' | grep -qE '^(tests|\\.env|\\.git|venv)$'"
+check "pip is not in the image" bash -c "! docker exec $NAME python -c 'import pip' 2>/dev/null"
 check "app code not writable by the app" bash -c "! docker exec $NAME sh -c 'echo x >> /app/app/main.py' 2>/dev/null"
 
 start=$(date +%s%N)
