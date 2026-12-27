@@ -48,7 +48,7 @@ variable "admin_ssh_public_key" {
 }
 
 variable "admin_source_cidr" {
-  description = "Your public IP as a CIDR (e.g. 203.0.113.7/32). Only this range can SSH in or open Grafana."
+  description = "Your public IP as a CIDR (e.g. 203.0.113.7/32). Only this range can SSH in (and reach the admin UIs through the tunnel)."
   type        = string
 
   validation {

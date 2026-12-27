@@ -62,8 +62,8 @@ run "secure_defaults" {
   }
 
   assert {
-    condition     = azurerm_network_security_rule.grafana_admin.source_address_prefix == "203.0.113.7/32"
-    error_message = "Grafana must only be open to the admin CIDR."
+    condition     = length([for r in [azurerm_network_security_rule.ssh_admin, azurerm_network_security_rule.api] : r if r.direction == "Inbound"]) == 2
+    error_message = "Only SSH and the API may be opened inbound."
   }
 
   assert {

@@ -18,8 +18,9 @@ output "api_url" {
   value = "http://${azurerm_public_ip.vm.ip_address}:8000"
 }
 
-output "grafana_url" {
-  value = "http://${azurerm_public_ip.vm.ip_address}:3000"
+output "admin_tunnel_command" {
+  description = "Opens Grafana (3000), Prometheus (9090) and Alertmanager (9093) on your machine's localhost."
+  value       = "ssh -N -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 -L 9093:127.0.0.1:9093 ${var.admin_username}@${azurerm_public_ip.vm.ip_address}"
 }
 
 output "acr_name" {

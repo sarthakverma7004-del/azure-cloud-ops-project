@@ -49,8 +49,10 @@ resource "azurerm_network_security_group" "app" {
   tags                = local.tags
 }
 
-# Inbound: only what is needed, only from known addresses. Everything else is
-# denied by the NSG's built-in DenyAllInBound rule.
+# Inbound: only SSH (admin) and the API, only from known addresses. Grafana,
+# Prometheus and Alertmanager listen on localhost and are reached through an
+# SSH tunnel, so their passwords never cross the internet unencrypted.
+# Everything else is denied by the NSG's built-in DenyAllInBound rule.
 resource "azurerm_network_security_rule" "ssh_admin" {
   name                        = "allow-ssh-admin"
   priority                    = 100
@@ -59,20 +61,6 @@ resource "azurerm_network_security_rule" "ssh_admin" {
   protocol                    = "Tcp"
   source_port_range           = "*"
   destination_port_range      = "22"
-  source_address_prefix       = var.admin_source_cidr
-  destination_address_prefix  = "VirtualNetwork"
-  resource_group_name         = azurerm_resource_group.main.name
-  network_security_group_name = azurerm_network_security_group.app.name
-}
-
-resource "azurerm_network_security_rule" "grafana_admin" {
-  name                        = "allow-grafana-admin"
-  priority                    = 110
-  direction                   = "Inbound"
-  access                      = "Allow"
-  protocol                    = "Tcp"
-  source_port_range           = "*"
-  destination_port_range      = "3000"
   source_address_prefix       = var.admin_source_cidr
   destination_address_prefix  = "VirtualNetwork"
   resource_group_name         = azurerm_resource_group.main.name
