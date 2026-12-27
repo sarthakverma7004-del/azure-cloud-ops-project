@@ -1,0 +1,23 @@
+[Unit]
+Description=acop-api recovery watchdog (one health check)
+Documentation=file:///opt/acop/README-ops.txt
+# Wants, not Requires: if Docker is down the watchdog must still run so it can
+# report the host problem.
+Wants=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/acop/bin/acop_watchdog.py
+TimeoutStartSec=150
+# Exit code 1 means "a person is needed": the unit shows as failed on purpose.
+# Hardening: the watchdog only needs its state directory and the Docker socket.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ReadWritePaths=/var/lib/acop
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
