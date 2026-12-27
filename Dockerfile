@@ -23,7 +23,8 @@ RUN groupadd --system --gid 10001 appuser \
 # Source stays owned by root: the app can read its code but not modify it.
 COPY app/ ./app/
 
-USER appuser
+# Numeric so any runtime (e.g. Kubernetes runAsNonRoot) can verify it is not root.
+USER 10001:10001
 
 EXPOSE 8000
 

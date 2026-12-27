@@ -64,47 +64,7 @@ chmod 0640 "$SECRETS/smtp_password"
 
 # --- Alertmanager config: email only if /etc/acop/alerting.env is filled in.
 log "rendering alertmanager.yml"
-python3 - "$PREFIX/monitoring/alertmanager" "$CONF/alerting.env" <<'PY'
-import re, string, sys
-from pathlib import Path
-
-out_dir, env_file = Path(sys.argv[1]), Path(sys.argv[2])
-env = {}
-if env_file.exists():
-    for line in env_file.read_text().splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            k, v = line.split("=", 1)
-            env[k.strip()] = v.strip().strip('"').strip("'")
-
-keys = ["ALERT_EMAIL_TO", "SMTP_SMARTHOST", "SMTP_FROM", "SMTP_USERNAME"]
-safe = re.compile(r"^[A-Za-z0-9@._:+-]+$")  # no quotes or newlines: no YAML injection
-smtp_global = email_configs = ""
-if all(env.get(k) for k in keys):
-    bad = [k for k in keys if not safe.match(env[k])]
-    if bad:
-        sys.exit(f"alerting.env: invalid characters in {', '.join(bad)}")
-    smtp_global = (
-        f"  smtp_smarthost: '{env['SMTP_SMARTHOST']}'\n"
-        f"  smtp_from: '{env['SMTP_FROM']}'\n"
-        f"  smtp_auth_username: '{env['SMTP_USERNAME']}'\n"
-        "  smtp_auth_password_file: /run/secrets/smtp_password\n"
-        "  smtp_require_tls: true\n"
-    )
-    email_configs = (
-        "    email_configs:\n"
-        f"      - to: '{env['ALERT_EMAIL_TO']}'\n"
-        "        send_resolved: true\n"
-    )
-    print("email notifications enabled", file=sys.stderr)
-else:
-    print("email not configured; alerts visible in the UIs only", file=sys.stderr)
-
-tmpl = string.Template((out_dir / "alertmanager.yml.tmpl").read_text())
-(out_dir / "alertmanager.yml").write_text(
-    tmpl.substitute(smtp_global=smtp_global, email_configs=email_configs)
-)
-PY
+python3 "$PREFIX/bin/render_alertmanager.py" "$PREFIX/monitoring/alertmanager" "$CONF/alerting.env"
 
 # --- Recovery watchdog.
 log "installing systemd units"

@@ -10,4 +10,4 @@ target-version = "py312"
 select = ["E", "F", "I", "B", "UP"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "acop_watchdog"]
+known-first-party = ["app", "acop_watchdog", "render_alertmanager"]
