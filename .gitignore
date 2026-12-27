@@ -5,3 +5,11 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 *.patch
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+terraform.tfvars
+crash.log

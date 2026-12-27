@@ -1,0 +1,37 @@
+#cloud-config
+# First-boot setup only. Everything that changes over time (app version,
+# monitoring config, recovery scripts) is shipped by the deploy pipeline.
+
+package_update: true
+package_upgrade: true
+
+packages:
+  - docker.io
+  - docker-compose-v2
+  - jq
+  - curl
+  - python3
+
+write_files:
+  - path: /etc/acop/acop.env
+    owner: root:root
+    permissions: "0644"
+    content: |
+      # Non-secret settings read by /opt/acop/bin/*.sh
+      ACR_NAME=${acr_name}
+      ACR_LOGIN_SERVER=${acr_name}.azurecr.io
+
+  # Unattended security updates, without surprise reboots of the only VM.
+  - path: /etc/apt/apt.conf.d/52acop-unattended
+    owner: root:root
+    permissions: "0644"
+    content: |
+      Unattended-Upgrade::Automatic-Reboot "false";
+
+runcmd:
+  - systemctl enable --now docker
+  - install -d -m 0755 /opt/acop /var/lib/acop /var/lib/acop/textfile
+  - install -d -m 0700 /etc/acop/secrets
+  # The admin user deliberately is NOT added to the docker group (that is
+  # root-equivalent); use sudo for docker commands.
+  - echo "cloud-init finished for ${admin_username}" > /var/lib/acop/cloud-init.done
