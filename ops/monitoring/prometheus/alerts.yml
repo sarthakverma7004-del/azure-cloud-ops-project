@@ -1,0 +1,154 @@
+# Alert rules. Each alert links to its runbook section in docs/runbooks.md.
+# Thresholds and `for:` windows are chosen so a single slow scrape or a short
+# spike never pages; unit tests live in tests/alerts.test.yml.
+
+groups:
+  - name: acop-api
+    rules:
+      - alert: ApiDown
+        expr: up{job="api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: API is not responding to Prometheus scrapes
+          description: "{{ $labels.instance }} has failed every scrape for at least 1 minute."
+          runbook: docs/runbooks.md#apidown
+
+      - alert: ApiHighErrorRate
+        # 5xx share of real traffic (scrapes of /metrics excluded). The
+        # minimum request rate stops a single error at low traffic paging.
+        expr: |
+          (
+            sum(rate(http_requests_total{job="api", route!="/metrics", status=~"5.."}[5m]))
+            /
+            sum(rate(http_requests_total{job="api", route!="/metrics"}[5m]))
+          ) > 0.05
+          and
+          sum(rate(http_requests_total{job="api", route!="/metrics"}[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: More than 5% of API requests are failing
+          description: "{{ $value | humanizePercentage }} of requests returned 5xx over the last 5 minutes."
+          runbook: docs/runbooks.md#apihigherrorrate
+
+      - alert: ApiHighLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(http_request_duration_seconds_bucket{job="api", route!="/metrics"}[5m]))
+          ) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: API p95 latency above 500 ms
+          description: "p95 latency is {{ $value | humanizeDuration }}."
+          runbook: docs/runbooks.md#apihighlatency
+
+  - name: acop-host
+    rules:
+      - alert: HostHighCpu
+        expr: 100 * (1 - avg(rate(node_cpu_seconds_total{job="node", mode="idle"}[5m]))) > 90
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Host CPU above 90% for 15 minutes
+          description: "CPU usage is {{ $value | printf \"%.0f\" }}%."
+          runbook: docs/runbooks.md#hosthighcpu
+
+      - alert: HostHighMemory
+        expr: 100 * (1 - node_memory_MemAvailable_bytes{job="node"} / node_memory_MemTotal_bytes{job="node"}) > 90
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Host memory above 90% for 10 minutes
+          description: "Memory usage is {{ $value | printf \"%.0f\" }}%."
+          runbook: docs/runbooks.md#hosthighmemory
+
+      - alert: HostDiskSpaceLow
+        expr: 100 * node_filesystem_avail_bytes{job="node", mountpoint="/", fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{job="node", mountpoint="/", fstype!~"tmpfs|overlay"} < 15
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Root filesystem has less than 15% free
+          description: "{{ $value | printf \"%.1f\" }}% free on /."
+          runbook: docs/runbooks.md#hostdiskspacelow
+
+      - alert: HostDiskSpaceCritical
+        expr: 100 * node_filesystem_avail_bytes{job="node", mountpoint="/", fstype!~"tmpfs|overlay"} / node_filesystem_size_bytes{job="node", mountpoint="/", fstype!~"tmpfs|overlay"} < 5
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: Root filesystem has less than 5% free
+          description: "{{ $value | printf \"%.1f\" }}% free on /. Docker and the API will start failing."
+          runbook: docs/runbooks.md#hostdiskspacelow
+
+  - name: acop-container
+    rules:
+      - alert: ApiContainerMissing
+        # The series disappears when the container is gone, so absent() is
+        # what catches a deleted or never-started container.
+        expr: absent(container_last_seen{job="cadvisor", name="acop-api"})
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: The acop-api container does not exist
+          description: cAdvisor reports no container named acop-api.
+          runbook: docs/runbooks.md#apicontainermissing
+
+      - alert: ApiContainerMemoryHigh
+        expr: |
+          container_memory_working_set_bytes{job="cadvisor", name="acop-api"}
+            / container_spec_memory_limit_bytes{job="cadvisor", name="acop-api"} > 0.9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: acop-api is using more than 90% of its memory limit
+          description: "{{ $value | humanizePercentage }} of the 256 MiB limit. The kernel will OOM-kill it at 100%."
+          runbook: docs/runbooks.md#apicontainermemoryhigh
+
+  - name: acop-operations
+    rules:
+      - alert: DeploymentFailed
+        expr: acop_deploy_last_success{job="node"} == 0
+        labels:
+          severity: critical
+        annotations:
+          summary: The last deployment failed
+          description: The last deploy did not go live. If it was rolled back, the previous version is still serving.
+          runbook: docs/runbooks.md#deploymentfailed
+
+      - alert: WatchdogRestartedApi
+        expr: increase(acop_watchdog_restarts_total{job="node"}[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: The watchdog restarted the API in the last hour
+          description: Automatic recovery ran. Find out why the API stopped answering.
+          runbook: docs/runbooks.md#watchdogrestartedapi
+
+      - alert: WatchdogGaveUp
+        expr: acop_watchdog_gave_up{job="node"} == 1
+        labels:
+          severity: critical
+        annotations:
+          summary: The watchdog has stopped restarting the API
+          description: The restart budget is used up, or the problem is on the host. A person must step in.
+          runbook: docs/runbooks.md#watchdoggaveup
+
+      - alert: WatchdogNotRunning
+        expr: time() - acop_watchdog_last_run_timestamp_seconds{job="node"} > 300
+        labels:
+          severity: warning
+        annotations:
+          summary: The recovery watchdog has not run for 5 minutes
+          description: Automatic recovery is not active.
+          runbook: docs/runbooks.md#watchdognotrunning

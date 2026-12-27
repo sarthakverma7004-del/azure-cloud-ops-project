@@ -1,0 +1,104 @@
+# Monitoring stack for the VM. Started by ops/bin/install.sh:
+#   docker compose -f /opt/acop/monitoring/docker-compose.yml up -d
+#
+# Every UI port is bound to 127.0.0.1 only. Reach them through an SSH tunnel
+# (see `terraform output admin_tunnel_command`). Image tags are pinned;
+# Dependabot proposes upgrades.
+
+name: acop-monitoring
+
+networks:
+  acop:
+    external: true # created by install.sh; the API container joins it too
+
+volumes:
+  prometheus-data:
+  alertmanager-data:
+  grafana-data:
+
+x-defaults: &defaults
+  restart: unless-stopped
+  networks: [acop]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  prometheus:
+    <<: *defaults
+    image: prom/prometheus:v3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --storage.tsdb.retention.size=2GB
+      - --web.listen-address=0.0.0.0:9090
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - /etc/acop/secrets/metrics_token:/run/secrets/metrics_token:ro
+      - prometheus-data:/prometheus
+    ports: ["127.0.0.1:9090:9090"]
+    mem_limit: 512m
+
+  alertmanager:
+    <<: *defaults
+    image: prom/alertmanager:v0.28.1
+    command:
+      - --config.file=/etc/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+      - /etc/acop/secrets/smtp_password:/run/secrets/smtp_password:ro
+      - alertmanager-data:/alertmanager
+    ports: ["127.0.0.1:9093:9093"]
+    mem_limit: 128m
+
+  grafana:
+    <<: *defaults
+    image: grafana/grafana:12.0.2
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana_admin_password
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - /etc/acop/secrets/grafana_admin_password:/run/secrets/grafana_admin_password:ro
+      - grafana-data:/var/lib/grafana
+    ports: ["127.0.0.1:3000:3000"]
+    mem_limit: 256m
+
+  node-exporter:
+    <<: *defaults
+    image: prom/node-exporter:v1.9.1
+    command:
+      - --path.rootfs=/host
+      - --collector.textfile.directory=/textfile
+      # Skip container overlay mounts so disk alerts only see real filesystems.
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|run|sys|var/lib/docker/.+)($|/)
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+      - /var/lib/acop/textfile:/textfile:ro
+    mem_limit: 64m
+
+  cadvisor:
+    <<: *defaults
+    image: gcr.io/cadvisor/cadvisor:v0.49.1
+    command:
+      - --docker_only=true
+      - --housekeeping_interval=15s
+      # Only the metrics the dashboard and alerts use: keeps memory low.
+      - --enable_metrics=cpu,memory,network
+    privileged: true # cAdvisor needs it to read cgroup stats on cgroup v2 hosts
+    devices: ["/dev/kmsg"]
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+    mem_limit: 128m

@@ -1,0 +1,30 @@
+# Template rendered by ops/bin/install.sh into alertmanager.yml.
+# Email is added only when /etc/acop/alerting.env is configured; otherwise
+# alerts are still visible in the Alertmanager and Grafana UIs.
+
+global:
+  resolve_timeout: 5m
+${smtp_global}
+route:
+  receiver: default
+  group_by: [alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="critical"']
+      receiver: default
+      repeat_interval: 1h
+
+# Don't send symptoms of a problem that is already being reported.
+inhibit_rules:
+  - source_matchers: ['alertname="ApiDown"']
+    target_matchers: ['alertname=~"ApiHighErrorRate|ApiHighLatency"']
+  - source_matchers: ['alertname="ApiContainerMissing"']
+    target_matchers: ['alertname="ApiDown"']
+  - source_matchers: ['alertname="HostDiskSpaceCritical"']
+    target_matchers: ['alertname="HostDiskSpaceLow"']
+
+receivers:
+  - name: default
+${email_configs}
