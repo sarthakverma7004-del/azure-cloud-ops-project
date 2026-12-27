@@ -1,0 +1,135 @@
+# Architecture
+
+## Delivery flow
+
+```mermaid
+flowchart LR
+    dev[Developer] -->|push / PR| gh[GitHub]
+    gh --> ci[CI workflow<br/>lint, tests, terraform test,<br/>promtool, image build,<br/>smoke + integration tests,<br/>Trivy scan]
+    ci -->|main only| gate{{production environment<br/>manual approval}}
+    gate -->|OIDC login<br/>no stored secret| azure[(Azure)]
+    gate --> acr[Azure Container Registry<br/>acop-api:&lt;git-sha&gt;]
+    gate -->|az vm run-command| vm[Ubuntu VM]
+    acr -->|pull with VM<br/>managed identity| vm
+```
+
+## Runtime on the VM
+
+```mermaid
+flowchart TB
+    subgraph internet[Internet]
+        you[You<br/>admin_source_cidr]
+        users[API clients<br/>api_source_cidrs]
+    end
+    subgraph azure[Azure: resource group]
+        nsg[NSG: inbound 22 from admin, 8000 from API CIDRs only<br/>outbound 80/443/123 only]
+        subgraph vm[VM: Ubuntu 24.04, Docker]
+            api[acop-api container<br/>FastAPI on :8000<br/>read-only, non-root, 256 MiB]
+            subgraph mon[Monitoring stack - docker compose, localhost only]
+                prom[Prometheus :9090]
+                am[Alertmanager :9093]
+                graf[Grafana :3000]
+                node[node-exporter]
+                cad[cAdvisor]
+            end
+            wd[acop-watchdog<br/>systemd timer, every 30 s]
+            deploy[deploy.sh<br/>health check + rollback]
+            tf[(textfile metrics<br/>/var/lib/acop/textfile)]
+        end
+        azmon[Azure Monitor alerts<br/>VM availability, CPU, credits]
+        budget[Budget alerts]
+    end
+    users --> nsg --> api
+    you -- SSH tunnel --> nsg
+    prom -->|scrape /metrics<br/>bearer token| api
+    prom --> node & cad
+    prom -->|alerts| am -->|email, optional| you
+    graf --> prom
+    wd -->|/health| api
+    wd -->|restart, bounded| api
+    deploy --> api
+    wd & deploy --> tf --> node
+    azmon -->|email| you
+    budget -->|email| you
+```
+
+## Components
+
+| Component | Where | Role |
+|---|---|---|
+| `app/` (FastAPI, Uvicorn, psutil, prometheus-client) | `acop-api` container | `/`, `/health`, `/system-info`, `/metrics` |
+| `Dockerfile` | CI and VM | Python 3.14 slim, UID 10001, health check, exec-form CMD |
+| `infra/terraform/` | Your machine | 26 Azure resources: network, VM, ACR, identities, alerts, budget |
+| `.github/workflows/` | GitHub Actions | CI on every push and PR; approval-gated deploy |
+| `ops/bin/deploy.sh` | VM | Pull with managed identity, start hardened container, health check, roll back |
+| `ops/bin/install.sh` | VM | Idempotent installer: files, secrets, units, monitoring stack |
+| `ops/bin/acop_watchdog.py` | VM (systemd timer) | Bounded automatic recovery |
+| `ops/monitoring/` | VM (compose) | Prometheus, Alertmanager, Grafana, node-exporter, cAdvisor |
+
+## Metrics: where each number comes from
+
+| Signal | Source | Used by |
+|---|---|---|
+| Request count, latency, in-flight, 5xx | App middleware → `/metrics` | Dashboard, ApiHighErrorRate, ApiHighLatency |
+| API reachable | Prometheus `up{job="api"}` | ApiDown |
+| Host CPU, memory, disk, network | node-exporter | Host alerts, dashboard |
+| Container CPU and memory | cAdvisor | ApiContainerMissing, ApiContainerMemoryHigh |
+| Deploy result | `deploy.sh` → textfile → node-exporter | DeploymentFailed |
+| Watchdog state | `acop_watchdog.py` → textfile → node-exporter | WatchdogRestartedApi, WatchdogGaveUp, WatchdogNotRunning |
+| VM up, CPU, credits | Azure platform metrics | Azure Monitor alerts (work even when the VM is dead) |
+
+The app's own `system_*` gauges (psutil) describe the host. Inside a container
+they report host memory and uptime, not the container's limits; container
+figures come from cAdvisor instead. That split is deliberate.
+
+## Design decisions
+
+**One VM, Docker, systemd, no Kubernetes.** The goal is to show operations
+fundamentals at hobby-project cost. Kubernetes (AKS) would add a control plane
+to learn and pay for without changing what the project demonstrates.
+
+**`az vm run-command` instead of SSH from CI.** The pipeline never needs an SSH
+key and port 22 never opens to GitHub's IP ranges. Its Azure role is scoped to
+this one VM.
+
+**OIDC, and trust only the `production` environment.** GitHub holds no Azure
+secret. Azure accepts tokens only from jobs in the protected environment, so a
+workflow on another branch or a fork cannot deploy.
+
+**Managed identity for image pulls, without the Azure CLI.** The VM exchanges
+its identity token for an ACR token with two `curl` calls (the same exchange
+`az acr login` performs), which saves a 600 MB install. The registry token is
+removed right after the pull.
+
+**Admin UIs only through an SSH tunnel.** Grafana's login would otherwise cross
+the internet in plain HTTP. Only SSH (your IP) and the API (configured CIDRs)
+are reachable.
+
+**Secrets are created on the VM.** The metrics token and Grafana password are
+generated by `install.sh` on first run and never leave the VM. Each container
+mounts only the one secret it needs.
+
+**Bounded recovery.** The watchdog acts only after 3 consecutive failures,
+waits 5 minutes between restarts, does at most 3 per hour, and never restarts
+for host problems (Docker down, disk full) or during a deploy. When it stops,
+it says so through an alert instead of looping.
+
+**Rollback is part of every deploy.** `deploy.sh` keeps the previous image and
+puts it back automatically if the new one is not healthy within 60 seconds,
+whether it crashes or hangs.
+
+## Known limitations
+
+- **Single VM, single region.** No high availability. During a deploy the API
+  is unavailable for the few seconds the container takes to swap. Zero-downtime
+  releases would need a second instance and a load balancer.
+- **Plain HTTP on port 8000.** Fine for a demo restricted by CIDR. For real
+  users, put a reverse proxy with TLS in front (for example Caddy with a
+  Let's Encrypt certificate) and a DNS name.
+- **Local Terraform state.** See [deployment](deployment.md#optional-remote-terraform-state).
+- **Monitoring lives on the monitored VM.** If the VM dies, Prometheus dies with
+  it. Azure Monitor alerts cover that case.
+- **ACR Basic.** No private endpoint, content trust or geo-replication; these
+  need Premium. Images are scanned by Trivy in CI instead.
+- **Pinned image tags** in `ops/monitoring/docker-compose.yml` were current when
+  written; Dependabot proposes upgrades.

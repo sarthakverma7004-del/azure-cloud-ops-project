@@ -41,7 +41,7 @@ resource "azurerm_monitor_metric_alert" "vm_cpu_high" {
   name                = "alert-${local.name}-vm-cpu-high"
   resource_group_name = azurerm_resource_group.main.name
   scopes              = [azurerm_linux_virtual_machine.main.id]
-  description         = "Host CPU above 90% for 15 minutes. B-series VMs throttle once CPU credits run out. Runbook: docs/runbooks.md#hostcpuhigh"
+  description         = "Host CPU above 90% for 15 minutes. B-series VMs throttle once CPU credits run out. Runbook: docs/runbooks.md#hosthighcpu"
   severity            = 2
   frequency           = "PT5M"
   window_size         = "PT15M"
@@ -64,7 +64,7 @@ resource "azurerm_monitor_metric_alert" "vm_cpu_credits_low" {
   name                = "alert-${local.name}-vm-cpu-credits-low"
   resource_group_name = azurerm_resource_group.main.name
   scopes              = [azurerm_linux_virtual_machine.main.id]
-  description         = "B-series CPU credits nearly exhausted: the VM will soon be throttled to its baseline. Runbook: docs/runbooks.md#hostcpuhigh"
+  description         = "B-series CPU credits nearly exhausted: the VM will soon be throttled to its baseline. Runbook: docs/runbooks.md#hosthighcpu"
   severity            = 3
   frequency           = "PT15M"
   window_size         = "PT1H"
