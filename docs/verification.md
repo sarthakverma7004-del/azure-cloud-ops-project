@@ -22,7 +22,7 @@ Python 3.14.4).
 | App | Lint and formatting | ruff | clean |
 | App | `/system-info` latency, 1 request | curl | 1,003 ms → 1.9 ms after the Phase 1 fix |
 | App | `/health` latency during 80 concurrent `/system-info` requests | curl | 1,622 ms → 55 ms |
-| Container | Smoke test: non-root, healthy, endpoints, 401 on `/metrics`, no `.env`/tests in image, read-only code, graceful stop | `scripts/container_smoke_test.sh` | 12/12 passed; stop in 467 ms |
+| Container | Smoke test: non-root, healthy, endpoints, 401 on `/metrics`, no `.env`/tests in image, read-only code, graceful stop | `scripts/container_smoke_test.sh` | 13/13 passed; stop in 467 ms |
 | Container | Dockerfile lint | hadolint | clean |
 | Container | App layers on top of the base image | docker history | 20.1 MB dependencies, 33 kB code |
 | Terraform | Format and validation against azurerm 5.16 | `terraform fmt`, `terraform validate` | valid |
@@ -30,7 +30,7 @@ Python 3.14.4).
 | Terraform | Security scan | trivy config | 0 findings (3 accepted with written justification) |
 | Terraform | Security scan | checkov | 172 passed, 0 failed, 10 skipped (all need ACR Premium or are documented trade-offs) |
 | Terraform | First-boot config | cloud-init schema | valid |
-| Deploy | First deploy, upgrade, crash-on-start rolled back, hang rolled back, manual rollback, idempotent redeploy, injection refused, concurrent deploy refused, container hardening applied | `tests/integration/test_deploy_rollback.sh` with real Docker | 25/25 passed |
+| Deploy | First deploy, upgrade, crash-on-start rolled back, hang rolled back, manual rollback, idempotent redeploy, injection refused, concurrent deploy refused, container hardening applied | `tests/integration/test_deploy_rollback.sh` with real Docker | 26/26 passed; a crashing release is rolled back in about 6 s |
 | Deploy | VM installer: secret permissions, idempotency, email on/off, injection rejected, self-reinstall | throwaway container, stubbed systemd | passed |
 | Deploy | Remote script builder rejects shell injection in the image name | bash | passed |
 | Alerting | Rule syntax | promtool check rules | 13 rules |

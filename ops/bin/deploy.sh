@@ -128,10 +128,21 @@ start_container() {
     "$image" >/dev/null
 }
 
+restart_count() {
+  docker inspect --format '{{.RestartCount}}' "$CONTAINER" 2>/dev/null || echo 0
+}
+
 # Healthy = three consecutive 200s from /health before the deadline.
 wait_healthy() {
-  local deadline=$((SECONDS + HEALTH_TIMEOUT)) ok=0
+  local deadline=$((SECONDS + HEALTH_TIMEOUT)) ok=0 restarts
+  # The restart policy keeps a crashing container looking "running", so watch
+  # the restart count too: a new restart means it crashed, no need to wait.
+  restarts=$(restart_count)
   while ((SECONDS < deadline)); do
+    if [[ "$(restart_count)" != "$restarts" ]]; then
+      log "container is crash-looping"
+      return 1
+    fi
     if [[ "$(docker inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" != "true" ]]; then
       log "container is not running"
       return 1

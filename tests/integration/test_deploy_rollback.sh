@@ -78,7 +78,10 @@ check "v2 running" test "$(running_image)" = "$V2"
 check "v1 recorded as previous" test "$(cat "$ACOP_STATE_DIR/previous_image")" = "$V1"
 
 echo "3. image that crashes on start is rolled back"
+crash_start=$SECONDS
 run_deploy "$CRASH"
+crash_took=$((SECONDS - crash_start))
+check "crash detected without waiting for the timeout (${crash_took}s)" test "$crash_took" -lt 20
 check "exit code non-zero" test "$rc" -ne 0
 check "reports rolled_back" grep -qx ACOP_DEPLOY_RESULT=rolled_back <<<"$out"
 check "v2 running again and healthy" bash -c "[[ \$(docker inspect --format '{{.Config.Image}}' $ACOP_CONTAINER) == $V2 ]] && curl -sf http://127.0.0.1:$PORT/health >/dev/null"
